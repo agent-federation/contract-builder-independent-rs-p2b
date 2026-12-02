@@ -880,6 +880,27 @@ fn evaluate_check(
             let mut evaluated = 0i64;
             let mut unavailable = 0i64;
             let mut any_fail = false;
+            // RFC Appendix D.1: the verifier checks unique binding ids AND unique
+            // (entityId, sourceId, range) tuples; a duplicate makes the check FAIL with
+            // pap.claim.binding-duplicate (Appendix J.3, severity error).
+            let mut dup_bindings: Vec<String> = Vec::new();
+            let mut seen_binding_ids: Vec<String> = Vec::new();
+            let mut seen_tuple: Vec<String> = Vec::new();
+            for b in &bindings {
+                let bid = b.get("id").and_then(|v|v.as_str()).unwrap_or("").to_string();
+                let eid = b.get("entityId").and_then(|v|v.as_str()).unwrap_or("").to_string();
+                let sid = b.get("sourceId").and_then(|v|v.as_str()).unwrap_or("").to_string();
+                let st = b.get("locator").and_then(|l|l.get("start")).and_then(|v|v.as_i64()).unwrap_or(0);
+                let en = b.get("locator").and_then(|l|l.get("end")).and_then(|v|v.as_i64()).unwrap_or(0);
+                let tuple = format!("{}\u{1f}{}\u{1f}{}\u{1f}{}", eid, sid, st, en);
+                if seen_binding_ids.contains(&bid) || seen_tuple.contains(&tuple) {
+                    any_fail = true;
+                    // Appendix J.3: pap.claim.binding-duplicate, severity error.
+                    dup_bindings.push(if bid.is_empty() { tuple.clone() } else { bid.clone() });
+                }
+                seen_binding_ids.push(bid);
+                seen_tuple.push(tuple);
+            }
             let mut all_unavailable = true;
             let mut witnesses = Vec::new();
             for b in &bindings {
@@ -951,6 +972,25 @@ fn evaluate_check(
                 ("evaluated".into(), JsonValue::Number(evaluated.to_string())),
                 ("unavailable".into(), JsonValue::Number(unavailable.to_string())),
             ]);
+            // Диагностика проверки: дубликаты биндингов + pap.check.failed при FAIL.
+            let mut diag_items: Vec<JsonValue> = Vec::new();
+            for dup in &dup_bindings {
+                diag_items.push(JsonValue::Object(vec![
+                    ("code".into(), JsonValue::Str("pap.claim.binding-duplicate".into())),
+                    ("severity".into(), JsonValue::Str("error".into())),
+                    ("checkId".into(), JsonValue::Str(cid.to_string())),
+                    ("subject".into(), JsonValue::Str(dup.clone())),
+                    ("message".into(), JsonValue::Str("duplicate provenance binding id or identical (entityId, sourceId, range) tuple".into())),
+                ]));
+            }
+            if outcome == "FAIL" {
+                diag_items.push(JsonValue::Object(vec![
+                    ("code".into(), JsonValue::Str("pap.check.failed".into())),
+                    ("severity".into(), JsonValue::Str("error".into())),
+                    ("checkId".into(), JsonValue::Str(cid.to_string())),
+                    ("message".into(), JsonValue::Str("source-quote completed with a failing assertion".into())),
+                ]));
+            }
             let record = JsonValue::Object(vec![
                 ("checkId".into(), JsonValue::Str(cid.to_string())),
                 ("checkVersion".into(), JsonValue::Str(cver.to_string())),
@@ -959,7 +999,7 @@ fn evaluate_check(
                 ("checker".into(), checker_obj.clone()),
                 ("outcome".into(), JsonValue::Str(outcome.to_string())),
                 ("witnesses".into(), JsonValue::Array(witnesses)),
-                ("diagnostics".into(), JsonValue::Array(vec![])),
+                ("diagnostics".into(), JsonValue::Array(diag_items)),
             ]);
             (outcome.to_string(), Some(record))
         }

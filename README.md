@@ -31,10 +31,16 @@ checksum fails, stop and report it.
 
 ## Build and test
 
-<!-- Replace with the real commands for this implementation. -->
+```bash
+cd verifier && cargo build --release
+cd verifier && cargo test
+```
 
-The build and test commands, the verifier's entry point, and the toolchain version are decisions
-of this implementation and must be recorded in the implementation report (`AGENT_BRIEF.md` §9–§10).
+Entry point: `verifier/target/release/pap`
+
+```bash
+verifier/target/release/pap verify <dir> --trust-policy <file> --format json --now <RFC3339>
+```
 
 ## Ground rules
 

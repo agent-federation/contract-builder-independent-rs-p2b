@@ -44,6 +44,20 @@ RFC and the reference instead, and now disagrees with both peers on that field.
 - `cargo test` green.
 - `--format json` reports remain schema-shaped; `check-record` fields unchanged elsewhere.
 
+## Behaviour checks for the duplicate rule (repair 3)
+
+Built three variants of the F01 package (claim digest recomputed each time) and compared the repaired
+verifier with the reference:
+
+| variant | repaired verifier | reference |
+|---|---|---|
+| same `id`, different `entityId` | `FAIL`, `pap.claim.binding-duplicate` | `FAIL`, `pap.claim.binding-duplicate` |
+| different `id`, same `(entityId, sourceId, range)` | `FAIL`, `pap.claim.binding-duplicate` | `FAIL`, `pap.claim.binding-duplicate` |
+| different `id`, different `entityId`, same locator | `PASS` | `PASS` |
+
+Both rules fire independently and there is no false positive when two bindings legitimately share a
+locator but name different entities.
+
 ## Remaining §2.3 differences after the repair
 
 The cross-implementation comparison against go and python now reports **2 required differences**,

@@ -1202,7 +1202,17 @@ fn evaluate_source_quote(
             evaluated_count += 1;
             let idx = src_idx.unwrap();
             let bytes = source_bytes.get(&source_id).cloned().unwrap_or_default();
-            let source_digest = source_declared[idx].clone();
+            // F-B / repair 1: the source-span witness carries the digest the verifier
+            // RECOMPUTED over the packaged bytes, not the manifest's declared value.
+            // RFC 7.2: sources[].digest is rawSourceDigest = H("pap.source.raw.v1",
+            // raw bytes); Appendix H requires every v0.1 witness to be "independently
+            // checkable and none producer-supplied". Falling back to the declared value
+            // only when the snapshot could not be read (where no span is emitted anyway).
+            // source_computed[idx] is filled at the manifest scan via
+            // hexdigest("pap.source.raw.v1", &b).
+            let source_digest = source_computed[idx]
+                .clone()
+                .unwrap_or_else(|| source_declared[idx].clone());
             let loc = m.get("locator").and_then(|x| if let JsonValue::Object(o)=x {Some(o)} else {None});
             let start = loc.and_then(|o| o.get("start")).and_then(|x| if let JsonValue::Number(n)=x {Some(*n as usize)} else {None}).unwrap_or(0);
             let end = loc.and_then(|o| o.get("end")).and_then(|x| if let JsonValue::Number(n)=x {Some(*n as usize)} else {None}).unwrap_or(0);

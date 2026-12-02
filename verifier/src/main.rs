@@ -1199,7 +1199,12 @@ fn evaluate_source_quote(
                 unavailable_count += 1;
                 continue;
             }
-            evaluated_count += 1;
+            // F-C / repair 2: a binding is counted as evaluated only when it actually
+            // produced a source-span. RFC 8.5 step 2 fails a binding whose range is
+            // invalid, step 4 says such a binding "emits no span", and the 8.2 evidence
+            // table asks for "one source-span per evaluated binding". Incrementing before
+            // the range check counted a span-less binding as evaluated. The reference
+            // verifier reports {bindings: 1, evaluated: 0} on F73.
             let idx = src_idx.unwrap();
             let bytes = source_bytes.get(&source_id).cloned().unwrap_or_default();
             // F-B / repair 1: the source-span witness carries the digest the verifier
@@ -1221,6 +1226,9 @@ fn evaluate_source_quote(
                 fail = true;
                 continue;
             }
+            // Counted here, after the range check and immediately before the span below:
+            // evaluated iff a span is emitted.
+            evaluated_count += 1;
             let span_bytes = &bytes[start..end];
             let extracted_digest = sha256::digest("pap.quote.v1", span_bytes);
             let quote_digest = m.get("quote").and_then(|x| if let JsonValue::Object(o)=x {o.get("digest")} else {None})

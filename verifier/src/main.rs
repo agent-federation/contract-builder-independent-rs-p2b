@@ -402,18 +402,36 @@ fn run_verify(dir: &Path, policy_path: Option<&Path>, _format_json: bool, now: &
     }
     // claim cross-field invariants
     let mut claim_invalid = false;
+    // F-D / repair 3: duplicate provenance bindings are a CHECK failure, not a package
+    // cross-field violation. RFC Appendix D.1: "The verifier checks unique binding ids
+    // and unique (entityId, sourceId, range) tuples; duplicates make the check FAIL
+    // (pap.claim.binding-duplicate)"; Appendix J.3 binds that code to a check.
+    // A sourceId that names no declared source stays a package claim-invalid: that is
+    // the separate rule in Appendix D.1 / RFC 8.5 step 1.
+    let mut provenance_duplicate_count: usize = 0;
     // provenance
     if let Some(b) = claim_bytes.get("provenance") {
         if let Ok(v) = json::parse(&String::from_utf8_lossy(b)) {
             let mut ids = std::collections::HashSet::new();
+            let mut tuples = std::collections::HashSet::new();
             if let Some(bs) = json::get_arr(&v, "bindings") {
                 for bind in bs {
                     if let JsonValue::Object(m) = bind {
-                        if let Some(JsonValue::String(id)) = m.get("id") {
-                            if !ids.insert(id.clone()) { claim_invalid = true; }
+                        let id = m.get("id").and_then(|x| if let JsonValue::String(s)=x {Some(s.clone())} else {None});
+                        if let Some(id) = id {
+                            if !ids.insert(id) { provenance_duplicate_count += 1; }
                         }
-                        if let Some(JsonValue::String(sid)) = m.get("sourceId") {
-                            if !source_ids.contains(sid) { claim_invalid = true; }
+                        // The tuple rule: (entityId, sourceId, range). Two bindings that
+                        // share a locator but name different entities are NOT duplicates.
+                        let ent = m.get("entityId").and_then(|x| if let JsonValue::String(s)=x {Some(s.clone())} else {None}).unwrap_or_default();
+                        let sid = m.get("sourceId").and_then(|x| if let JsonValue::String(s)=x {Some(s.clone())} else {None}).unwrap_or_default();
+                        let loc = m.get("locator").and_then(|x| if let JsonValue::Object(o)=x {Some(o)} else {None});
+                        let st = loc.and_then(|o| o.get("start")).and_then(|x| if let JsonValue::Number(n)=x {Some(*n)} else {None}).unwrap_or(0);
+                        let en = loc.and_then(|o| o.get("end")).and_then(|x| if let JsonValue::Number(n)=x {Some(*n)} else {None}).unwrap_or(0);
+                        let key = format!("{}\u{1f}{}\u{1f}{}\u{1f}{}", ent, sid, st, en);
+                        if !tuples.insert(key) { provenance_duplicate_count += 1; }
+                        if let Some(sid) = m.get("sourceId").and_then(|x| if let JsonValue::String(s)=x {Some(s.clone())} else {None}) {
+                            if !source_ids.contains(&sid) { claim_invalid = true; }
                         }
                     }
                 }
@@ -545,6 +563,7 @@ fn run_verify(dir: &Path, policy_path: Option<&Path>, _format_json: bool, now: &
         &provenance_claim, &claim_entries,
         &impl_digest, &checker_identity,
         source_dependent_required,
+        provenance_duplicate_count,
     );
 
     // relation-consistency check
@@ -1147,6 +1166,7 @@ fn evaluate_source_quote(
     impl_digest: &str,
     checker_identity: &str,
     _required: bool,
+    provenance_duplicate_count: usize,
 ) -> JsonValue {
     let prov_declared = claim_entries.iter().find(|(k,_,_)| k=="provenance").map(|(_,_,d)| d.clone()).unwrap_or_default();
 
@@ -1253,11 +1273,13 @@ fn evaluate_source_quote(
 
     let all_unavailable = evaluated_count == 0 && unavailable_count > 0;
     let mix = evaluated_count > 0 && unavailable_count > 0;
+    // F-D / repair 3: a duplicate provenance binding fails THIS check. It is not a
+    // package cross-field violation, so it must not be folded into integrity.package.
     let outcome = if all_unavailable {
         "NOT_EVALUATED"
     } else if mix {
         "NOT_EVALUATED"
-    } else if fail {
+    } else if fail || provenance_duplicate_count > 0 {
         "FAIL"
     } else {
         "PASS"
@@ -1304,7 +1326,24 @@ fn evaluate_source_quote(
     rec.insert("checker".into(), JsonValue::Object(checker));
     rec.insert("outcome".into(), JsonValue::String(outcome.to_string()));
     rec.insert("witnesses".into(), JsonValue::Array(witnesses));
-    rec.insert("diagnostics".into(), JsonValue::Array(vec![]));
+    // F-D / repair 3: Appendix J.3 binds pap.claim.binding-duplicate to the check, one
+    // entry per duplicate; pap.check.failed accompanies a failing check.
+    let mut sq_diags: Vec<JsonValue> = Vec::new();
+    for _ in 0..provenance_duplicate_count {
+        let mut d = BTreeMap::new();
+        d.insert("code".into(), JsonValue::String("pap.claim.binding-duplicate".into()));
+        d.insert("severity".into(), JsonValue::String("error".into()));
+        d.insert("message".into(), JsonValue::String("duplicate provenance binding id or identical (entityId, sourceId, range) tuple".into()));
+        sq_diags.push(JsonValue::Object(d));
+    }
+    if outcome == "FAIL" {
+        let mut d = BTreeMap::new();
+        d.insert("code".into(), JsonValue::String("pap.check.failed".into()));
+        d.insert("severity".into(), JsonValue::String("error".into()));
+        d.insert("message".into(), JsonValue::String("source-quote completed with a failing assertion".into()));
+        sq_diags.push(JsonValue::Object(d));
+    }
+    rec.insert("diagnostics".into(), JsonValue::Array(sq_diags));
     JsonValue::Object(rec)
 }
 fn minimal_fail_report(dir: &Path, policy_path: Option<&Path>, now: &str, impl_digest: &str, checker_identity: &str, _code: &str) -> JsonValue {
